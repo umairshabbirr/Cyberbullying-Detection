@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cyberbullying Detector</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#1b2430;--soft:#5b6675;--line:#d9dee5;--accent:#1f5fbf;--bad:#b3261e;--badbg:#fdeceA;--warn:#7a5200;--warnbg:#fff4d6;--ok:#1b6e3c;--okbg:#e6f5ec;--mark:#ffd2cc}
+@media (prefers-color-scheme:dark){:root{--bg:#12161c;--card:#1b212a;--ink:#e8ecf1;--soft:#a3adba;--line:#343d49;--accent:#7fb0ff;--bad:#ffb4ab;--badbg:#4a1713;--warn:#ffd98a;--warnbg:#423108;--ok:#8fdcab;--okbg:#123822;--mark:#7d2a22}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif}
+main{max-width:720px;margin:0 auto;padding:32px 16px 48px}
+h1{font-size:1.7rem;margin:0 0 4px}h2{font-size:1.1rem;margin:0 0 8px}
+p{margin:0 0 12px}.soft{color:var(--soft)}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:20px;margin-top:20px}
+label{font-weight:600;display:block;margin-bottom:6px}
+textarea{width:100%;min-height:110px;padding:12px;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:8px;resize:vertical}
+button{font:inherit;cursor:pointer;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:9px 14px}
+button.main{background:var(--accent);border-color:var(--accent);color:var(--card);font-weight:600}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.row button.ex{font-size:.88rem;padding:6px 10px;text-align:left}
+#result{border-radius:8px;padding:14px 16px;margin-top:16px}
+#result strong{font-size:1.15rem}
+.bad{background:var(--badbg);color:var(--bad)}.warn{background:var(--warnbg);color:var(--warn)}.ok{background:var(--okbg);color:var(--ok)}
+.bar{position:relative;height:10px;border-radius:5px;background:var(--line);margin:12px 0 4px}
+.bar i{position:absolute;left:0;top:0;bottom:0;border-radius:5px;background:currentColor}
+.bar b{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--ink)}
+#words{margin-top:14px;overflow-wrap:anywhere;color:var(--ink)}mark{background:var(--mark);color:inherit;border-radius:3px;padding:0 2px}
+table{border-collapse:collapse;width:100%;font-size:.92rem}td,th{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top;overflow-wrap:anywhere}
+th{white-space:nowrap}.wrap{overflow-x:auto;max-height:340px;margin-top:12px}[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<h1>Cyberbullying Detector</h1>
+<p class="soft">Checks English messages for insults, threats and hate. It works offline, and nothing you type leaves this device.</p>
+
+<section>
+<label for="text">Message to check</label>
+<textarea id="text" placeholder="Type or paste a message"></textarea>
+<div class="row"><button class="main" id="check">Check message</button><button id="clear">Clear</button></div>
+<div class="row" id="examples" aria-label="Examples"></div>
+<div id="result" role="status" hidden></div>
+</section>
+
+<section>
+<h2>Check many messages</h2>
+<p class="soft">Choose a .txt file with one message per line, or a .csv file with the messages in the first column and a heading row.</p>
+<input type="file" id="file" accept=".txt,.csv" aria-label="File with messages">
+<div id="batch" hidden><p id="summary" style="margin-top:12px"></p><button id="save">Download results (CSV)</button><div class="wrap"><table><thead><tr><th>Message</th><th>Result</th><th>Score</th></tr></thead><tbody id="rows"></tbody></table></div></div>
+</section>
+
+<section>
+<h2>Please note</h2>
+<p class="soft" style="margin:0">The model makes mistakes. It can miss sarcasm and indirect bullying, and it can flag friendly swearing. Use it to find messages a person should look at, not to punish anyone automatically.</p>
+</section>
+</main>
+<script>
+"use strict";
+var MODEL = /*MODEL*/null;
+var UNSURE_FROM = 0.5, K = MODEL.heads.length, INDEX = new Map();
+MODEL.vocab.forEach(function (name, i) { INDEX.set(name, i); });
+var TYPE_NAMES = {insult: "Insult", threat: "Threat", identity_hate: "Hate against a group", obscene: "Obscene language"};
+
+// Same steps as detector.py: change both together.
+function normalize(text) {
+  return String(text).toLowerCase().replace(/\u2019/g, "'")
+    .replace(/https?:\/\/\S+|www\.\S+/g, " ").replace(/@[a-z0-9_]+/g, " ").replace(/&[a-z0-9]+;/g, " ")
+    .replace(/[^a-z0-9' !?*$]/g, " ").replace(/(.)\1{2,}/g, "$1$1").replace(/ +/g, " ").trim();
+}
+function features(text) {
+  var words = normalize(text).match(/[a-z0-9'*$]+|[!?]+/g) || [], out = [];
+  words.forEach(function (w, i) {
+    out.push("w:" + w);
+    if (i + 1 < words.length) out.push("w:" + w + " " + words[i + 1]);
+    var p = " " + w + " ";
+    for (var n = 3; n <= 5; n++) for (var j = 0; j + n <= p.length; j++) out.push("c:" + p.slice(j, j + n));
+  });
+  return out;
+}
+function scores(text) {
+  var counts = new Map();
+  features(text).forEach(function (f) {
+    var i = INDEX.get(f);
+    if (i !== undefined) counts.set(i, (counts.get(i) || 0) + 1);
+  });
+  if (!counts.size) return null;
+  var norm = 0, sums = new Array(K).fill(0);
+  counts.forEach(function (n, i) {
+    var v = (1 + Math.log(n)) * MODEL.idf[i] / MODEL.idf_scale;
+    norm += v * v;
+    for (var h = 0; h < K; h++) sums[h] += v * MODEL.weights[i * K + h] / MODEL.w_scale;
+  });
+  norm = Math.sqrt(norm);
+  var out = {};
+  MODEL.heads.forEach(function (name, h) { out[name] = 1 / (1 + Math.exp(-(MODEL.bias[h] + sums[h] / norm))); });
+  return out;
+}
+function predict(text) {
+  var s = scores(text), t = MODEL.thresholds;
+  if (!s) return {verdict: "cannot tell", score: 0, types: []};
+  var flagged = s.bullying >= t.bullying;
+  return {verdict: flagged ? "bullying" : s.bullying >= UNSURE_FROM ? "unsure" : "not bullying", score: s.bullying,
+    types: flagged ? MODEL.heads.slice(1).filter(function (h) { return s[h] >= t[h]; }) : []};
+}
+// Which words matter: remove each word and see how far the score falls.
+function important(text) {
+  var parts = text.split(/(\s+)/), slots = [];
+  parts.forEach(function (p, i) { if (p.trim()) slots.push(i); });
+  if (slots.length > 80) return null;
+  var logit = function (s) { var p = Math.min(Math.max(s ? s.bullying : 0.01, 1e-9), 1 - 1e-9); return Math.log(p / (1 - p)); };
+  var full = logit(scores(text));
+  var drops = slots.map(function (i) { return full - logit(scores(parts.filter(function (_, j) { return j !== i; }).join(""))); });
+  var most = Math.max.apply(null, drops), hot = new Set();
+  slots.forEach(function (i, k) { if (drops[k] > 0.5 && drops[k] >= most * 0.35) hot.add(i); });
+  return {parts: parts, hot: hot};
+}
+
+var $ = function (id) { return document.getElementById(id); };
+function el(tag, text) { var e = document.createElement(tag); if (text !== undefined) e.textContent = text; return e; }
+var LOOK = {"bullying": ["bad", "Likely bullying"], "unsure": ["warn", "Unsure: a person should check this"],
+  "not bullying": ["ok", "No bullying found"], "cannot tell": ["warn", "Cannot tell: no English words the model knows"]};
+
+function check() {
+  var text = $("text").value, box = $("result");
+  box.textContent = ""; box.hidden = false;
+  if (!text.trim()) { box.className = "warn"; box.append(el("strong", "Type a message first.")); return; }
+  var r = predict(text);
+  box.className = LOOK[r.verdict][0];
+  box.append(el("strong", LOOK[r.verdict][1]));
+  if (r.verdict === "cannot tell") return;
+  var bar = el("div"), fill = el("i"), limit = el("b"), pct = Math.round(r.score * 100);
+  bar.className = "bar"; fill.style.width = pct + "%"; limit.style.left = MODEL.thresholds.bullying * 100 + "%";
+  bar.append(fill, limit); box.append(bar);
+  box.append(el("div", "Score " + pct + " of 100. The line marks " + Math.round(MODEL.thresholds.bullying * 100) + ", where a message is flagged."));
+  if (r.types.length) box.append(el("div", "Type: " + r.types.map(function (t) { return TYPE_NAMES[t]; }).join(", ")));
+  var info = r.verdict === "not bullying" ? null : important(text);
+  if (info && info.hot.size) {
+    var line = el("div"); line.id = "words"; line.append("Words that raised the score: ");
+    info.parts.forEach(function (p, i) { line.append(info.hot.has(i) ? el("mark", p) : p); });
+    box.append(line);
+  }
+}
+["You are so stupid, nobody likes you", "Great job on the presentation today!", "I'm going to kill you", "I was bullied in high school"].forEach(function (t) {
+  var b = el("button", t); b.className = "ex";
+  b.addEventListener("click", function () { $("text").value = t; check(); });
+  $("examples").append(b);
+});
+$("check").addEventListener("click", check);
+$("clear").addEventListener("click", function () { $("text").value = ""; $("result").hidden = true; $("text").focus(); });
+$("text").addEventListener("keydown", function (e) { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) check(); });
+
+function firstColumn(csv) {
+  var rows = [], cell = "", row = [], quoted = false;
+  for (var i = 0; i < csv.length; i++) {
+    var c = csv[i];
+    if (quoted) { if (c === '"') { if (csv[i + 1] === '"') { cell += '"'; i++; } else quoted = false; } else cell += c; }
+    else if (c === '"') quoted = true;
+    else if (c === ",") { row.push(cell); cell = ""; }
+    else if (c === "\n") { row.push(cell); rows.push(row[0]); row = []; cell = ""; }
+    else if (c !== "\r") cell += c;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row[0]); }
+  return rows.slice(1);
+}
+var results = [];
+$("file").addEventListener("change", function () {
+  var f = this.files[0]; if (!f) return;
+  var reader = new FileReader();
+  reader.onload = function () {
+    var raw = String(reader.result).replace(/^\uFEFF/, "");
+    var texts = (/\.csv$/i.test(f.name) ? firstColumn(raw) : raw.split(/\r?\n/)).filter(function (t) { return t.trim(); });
+    results = texts.map(function (t) { var r = predict(t); r.text = t; return r; });
+    var count = function (v) { return results.filter(function (r) { return r.verdict === v; }).length; };
+    $("summary").textContent = results.length + " messages: " + count("bullying") + " likely bullying, " + count("unsure") + " unsure, " + count("not bullying") + " not bullying" + (count("cannot tell") ? ", " + count("cannot tell") + " cannot tell" : "") + "." + (results.length > 200 ? " The first 200 are shown; the download has all of them." : "");
+    $("rows").textContent = "";
+    results.slice(0, 200).forEach(function (r) {
+      var tr = el("tr"); tr.append(el("td", r.text), el("td", r.verdict), el("td", Math.round(r.score * 100))); $("rows").append(tr);
+    });
+    $("batch").hidden = false;
+  };
+  reader.readAsText(f);
+});
+$("save").addEventListener("click", function () {
+  // A leading ' stops spreadsheet programs from running a message as a formula.
+  var q = function (s) { s = String(s); if (/^[=+\-@]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
+  var csv = "\uFEFFtext,verdict,score,types\r\n" + results.map(function (r) { return [q(r.text), r.verdict, r.score.toFixed(4), r.types.join(" ")].join(","); }).join("\r\n");
+  var a = el("a"); a.href = URL.createObjectURL(new Blob([csv], {type: "text/csv"})); a.download = "results.csv"; document.body.append(a); a.click(); a.remove();
+});
+</script>
+</body>
+</html>

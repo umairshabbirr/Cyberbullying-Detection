@@ -1,0 +1,7 @@
+,Accuracy,Precision,Recall,F1,Macro F1,ROC AUC,PR AUC
+Official test set (Wikipedia comments),0.907,0.515,0.878,0.65,0.798,0.965,0.781
+Official test set (OLID tweets),0.817,0.717,0.571,0.636,0.757,0.848,0.742
+Type: insult,0.957,0.577,0.754,0.654,0.815,0.972,0.733
+Type: threat,0.995,0.374,0.701,0.488,0.743,0.99,0.449
+Type: identity_hate,0.989,0.503,0.614,0.553,0.774,0.985,0.566
+Type: obscene,0.965,0.674,0.747,0.709,0.845,0.978,0.798

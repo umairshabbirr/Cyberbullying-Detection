@@ -1,0 +1,5 @@
+,Wikipedia F1,Tweets macro F1
+Keyword list,0.564,0.617
+Naive Bayes (words),0.74,0.691
+Logistic Regression (words),0.79,0.724
+Final model (words + letter pieces),0.824,0.745
